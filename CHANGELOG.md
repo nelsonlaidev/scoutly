@@ -2,45 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
-## v0.6.0-beta.2
+## v0.6.0
 
-[Compare v0.6.0-beta.1...v0.6.0-beta.2](https://github.com/nelsonlaidev/scoutly/compare/v0.6.0-beta.1...v0.6.0-beta.2) - 2026-09-30
+[Compare v0.5.0...v0.6.0](https://github.com/nelsonlaidev/scoutly/compare/v0.5.0...v0.6.0) - 2026-12-14
 
-### Features
-
-- Add ctrl and alt editing shortcuts to tui inputs - ([7c3fb92](https://github.com/nelsonlaidev/scoutly/commit/7c3fb92d6e5b595b56bfe155bc1c668b242c06df))
-
-### Bug Fixes
-
-- Align boolean mouse clicks with rendered labels - ([8c91cda](https://github.com/nelsonlaidev/scoutly/commit/8c91cda3bedbdfcf847b285f047f5e1404b73ecb))
-
-### Documentation
-
-- Remove non-existent stress test from CI description - ([bd946ee](https://github.com/nelsonlaidev/scoutly/commit/bd946ee14d90343cd899ec9879dda5aca7d02a09))
-
-## v0.6.0-beta.1
-
-[Compare v0.5.0...v0.6.0-beta.1](https://github.com/nelsonlaidev/scoutly/compare/v0.5.0...v0.6.0-beta.1) - 2026-09-23
-
-### Features
+### Added
 
 - Accept URLs without protocols - ([7f1912b](https://github.com/nelsonlaidev/scoutly/commit/7f1912b04777173c6f00f870a39f3dee6148cc9e))
+- Add ctrl and alt editing shortcuts to tui inputs - ([7c3fb92](https://github.com/nelsonlaidev/scoutly/commit/7c3fb92d6e5b595b56bfe155bc1c668b242c06df))
 
-### Bug Fixes
+### Fixed
 
 - Use application palette for TUI buttons - ([e71cb08](https://github.com/nelsonlaidev/scoutly/commit/e71cb0858e7701b3e8fbb463a27f402ce2424d33))
 - Install nasm for windows i686 release - ([7814d0b](https://github.com/nelsonlaidev/scoutly/commit/7814d0bed7aa2f12c1007a40a3bd170206b23597))
 - Use ring for rustls crypto - ([240c76c](https://github.com/nelsonlaidev/scoutly/commit/240c76c70b654c62226fbea940fa810cc458fe30))
 - Drop windows arm64 release target - ([4b3b397](https://github.com/nelsonlaidev/scoutly/commit/4b3b3977c6fbcf0995431243594bf4c06dc0a16d))
 - Repair prerelease publishing - ([cc0e8a0](https://github.com/nelsonlaidev/scoutly/commit/cc0e8a0a8f9eaefc38a51602020872b04f8379ee))
+- Align boolean mouse clicks with rendered labels - ([8c91cda](https://github.com/nelsonlaidev/scoutly/commit/8c91cda3bedbdfcf847b285f047f5e1404b73ecb))
 
-### Documentation
-
-- Install stable scoutly via Homebrew cask - ([a7f9300](https://github.com/nelsonlaidev/scoutly/commit/a7f9300cb7881a94f3d17a7a53a70b8cc5639272))
-
-### Refactor
+### Changed
 
 - Migrate Scoutly to Rust (#8) - ([10aed23](https://github.com/nelsonlaidev/scoutly/commit/10aed23a39b94a71a4b260b2cab55f38a0050f6b))
+
+### Dependencies
+
+- _(deps)_ Update locked dependencies to resolve RustSec advisories - ([43bfec3](https://github.com/nelsonlaidev/scoutly/commit/43bfec376527331a106c4f7195105f519a76926e))
 
 ## v0.5.0
 
