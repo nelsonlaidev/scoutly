@@ -1,0 +1,28 @@
+name: Verify release
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+jobs:
+  verify:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the release tag, package, changelog, and main CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ inputs.plan }}
+        run: |
+          jq -e --arg tag "$GITHUB_REF_NAME" '
+            .announcement_tag == $tag and
+            ([.releases[] | select(.app_name == "scoutly") | "v" + .app_version] == [$tag])
+          ' <<< "$PLAN"
+          bash scripts/release.sh verify "$GITHUB_REF_NAME"

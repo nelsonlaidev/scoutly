@@ -47,12 +47,11 @@
 
 ## Releases
 
-- Scoutly is tag-driven: pushing a new `v*` tag triggers the cargo-dist Release workflow. cargo-dist builds the release artifacts, while reusable custom jobs publish the npm package, Homebrew cask, and crate. Only release when the user explicitly asks.
-- Prepare the release on `main` first: bump `version` in `Cargo.toml`, refresh `Cargo.lock` (for example with `cargo check`), and generate the changelog — prereleases use `just changelog-prerelease vX.Y.Z-beta.N` (only the commits since the previous tag) and stable releases use `just changelog-stable vX.Y.Z` (one section aggregating every commit since the previous stable tag, so it includes all of that version's prerelease changes). Prerelease sections remain in `CHANGELOG.md`. Review the new section, commit the version bump and changelog together as `docs: add vX.Y.Z changelog` (the message contains "changelog", so git-cliff skips it), and push.
-- The version bump is required: cargo-dist derives each release's `app_version` from the package version, and the publish jobs require `tag == v{version}` plus `cargo metadata --locked` to match, so `Cargo.toml` and `Cargo.lock` must match the tag before tagging.
-- The Release workflow reads `CHANGELOG.md` from the tagged commit, and cargo-dist uses the matching version section heading (`vX.Y.Z` for stable releases, `vX.Y.Z-beta.N` for prereleases) as the GitHub Release title; without a matching section it falls back to the `Unreleased` heading and titles prereleases `Version X.Y.Z-beta.N`. Because the changelog commit moves `HEAD`, run the checks below only after it is pushed.
-- Before tagging, confirm all of: (1) `main` is current — `git switch main && git pull --ff-only origin main`; (2) the CI run for `HEAD` passed — `gh run list --workflow "Continuous Integration" --commit "$(git rev-parse HEAD)" --limit 1 --json status,conclusion` shows success; (3) the tree is clean — `git status --porcelain` is empty.
-- Create a new SemVer tag (`vX.Y.Z` or `vX.Y.Z-beta.N`) that does not exist on the remote, then push only that tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+Only publish when explicitly requested. Use Bash, jq, git-cliff, and the authenticated GitHub CLI with a full checkout.
+
+1. On clean `main`, run `just release-prepare X.Y.Z` or `just release-prepare X.Y.Z-beta.N`. The recipe updates both Cargo files and prepends release notes. Betas cover changes since the previous tag. Stable releases cover all changes since the previous stable tag and preserve the beta sections.
+2. Review the draft for user impact, migration steps, and breaking changes. Keep the exact `## vX.Y.Z` or `## vX.Y.Z-beta.N` heading for cargo-dist. Commit the three files together as `chore(release): vX.Y.Z` (include the beta suffix when applicable) and push to `main`.
+3. After the main push CI run succeeds, run `just release X.Y.Z` or `just release X.Y.Z-beta.N`. It verifies the clean checkout, remote revision, unused tag, package versions, release notes, and CI before pushing only that tag. The cargo-dist workflow repeats the version, notes, and CI checks before creating the GitHub Release and publishing to npm, Homebrew, and crates.io.
 
 ## Configuration & Security Tips
 

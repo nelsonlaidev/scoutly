@@ -28,6 +28,9 @@ jobs:
           rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
           rustup default 1.96.0
 
+      - name: Test release checks
+        run: bash scripts/test-release.sh
+
       - name: Check Rust formatting
         run: cargo fmt --all --check
 

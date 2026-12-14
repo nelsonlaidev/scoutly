@@ -28,14 +28,15 @@ targets = [
 ]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
-# Publish jobs to run in CI
+# Check the tagged commit before dist hosts the release.
+global-artifacts-jobs = ["./verify-release"]
 publish-jobs = ["./publish-npm", "./publish-homebrew", "./publish-crate"]
 # Whether to install an updater program
 install-updater = false
 # A namespace to use when publishing this package to the npm registry
 npm-scope = "@nelsonlaidev"
 # Custom permissions for GitHub Actions jobs
-github-custom-job-permissions = { publish-npm = { contents = "read", id-token = "write" }, publish-homebrew = { contents = "read" }, publish-crate = { contents = "read", id-token = "write" } }
+github-custom-job-permissions = { verify-release = { contents = "read", actions = "read" }, publish-npm = { contents = "read", id-token = "write" }, publish-homebrew = { contents = "read" }, publish-crate = { contents = "read", id-token = "write" } }
 # Whether publish prereleases
 publish-prereleases = true
 

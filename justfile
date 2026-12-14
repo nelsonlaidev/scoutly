@@ -19,14 +19,15 @@ lint:
 docs:
     @RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
 
-changelog-prerelease version:
-    @git cliff --unreleased --tag {{version}} --prepend CHANGELOG.md
+# Update the package version and draft release notes for review.
+[positional-arguments]
+release-prepare version:
+    @bash scripts/release.sh prepare "$1"
 
-changelog-stable version:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*')"
-    git cliff "${previous}..HEAD" --tag "{{version}}" --ignore-tags 'v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\..*' --prepend CHANGELOG.md
+# Push only the verified release tag after CI passes on main.
+[positional-arguments]
+release version:
+    @bash scripts/release.sh publish "$1"
 
 test:
     @cargo test --locked
