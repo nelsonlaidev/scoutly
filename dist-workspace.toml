@@ -40,6 +40,9 @@ github-custom-job-permissions = { verify-release = { contents = "read", actions 
 # Whether publish prereleases
 publish-prereleases = true
 
+# cargo-dist 0.33.0 defaults to the retired macos-14 image for Apple Silicon.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
 
 [dist.github-action-commits]
 "actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6"            # 4.2.2
