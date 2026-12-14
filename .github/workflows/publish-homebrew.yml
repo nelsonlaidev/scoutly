@@ -190,7 +190,7 @@ jobs:
 
       - name: Validate Homebrew cask
         env:
-          CASK_PATH: ${{ steps.cask.outputs.path }}
+          CASK_NAME: nelsonlaidev/tap/${{ steps.cask.outputs.token }}
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           export PATH="/home/linuxbrew/.linuxbrew/bin:${PATH}"
@@ -198,13 +198,12 @@ jobs:
           brew --version
           brew tap --custom-remote nelsonlaidev/tap "file://${GITHUB_WORKSPACE}/tap"
           brew trust --tap nelsonlaidev/tap
-          tap_path="$(brew --repo nelsonlaidev/tap)"
-          brew style --cask "${tap_path}/${CASK_PATH}"
+          brew style --cask "${CASK_NAME}"
           audit_args=(--cask --strict --online --os=all --arch=all)
           if [[ "${{ steps.cask.outputs.prerelease }}" == "true" ]]; then
             audit_args+=(--except=github_prerelease_version)
           fi
-          brew audit "${audit_args[@]}" "nelsonlaidev/tap/${{ steps.cask.outputs.token }}"
+          brew audit "${audit_args[@]}" "${CASK_NAME}"
 
       - name: Push Homebrew cask
         working-directory: tap
