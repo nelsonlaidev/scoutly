@@ -47,16 +47,25 @@ prepare_release() {
         die "CHANGELOG.md already contains $tag."
     fi
 
+    backup=$(mktemp -d)
+    cp Cargo.toml Cargo.lock CHANGELOG.md "$backup/"
+    trap 'cp "$backup"/Cargo.toml "$backup"/Cargo.lock "$backup"/CHANGELOG.md . && rm -r "$backup"' EXIT
+
     if [[ $version == *-beta.* ]]; then
         history_args=(--unreleased)
     else
         previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*')
         history_args=("$previous..HEAD" --ignore-tags '^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$')
-    fi
 
-    backup=$(mktemp -d)
-    cp Cargo.toml Cargo.lock CHANGELOG.md "$backup/"
-    trap 'cp "$backup"/Cargo.toml "$backup"/Cargo.lock "$backup"/CHANGELOG.md . && rm -r "$backup"' EXIT
+        # The stable notes already cover this version's beta commits.
+        awk -v tag="$tag" '
+            /^## +/ {
+                title = $2
+                skip = NF == 2 && sub(/-beta\.[0-9]+$/, "", title) && title == tag
+            }
+            !skip
+        ' "$backup/CHANGELOG.md" >CHANGELOG.md
+    fi
 
     git cliff --use-branch-tags "${history_args[@]}" --tag "$tag" --prepend CHANGELOG.md
     sed "/^\[package\]$/,/^\[/s/^version = \".*\"$/version = \"$version\"/" \

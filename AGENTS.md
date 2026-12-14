@@ -49,7 +49,7 @@
 
 Only publish when explicitly requested. Use Bash, jq, git-cliff, and the authenticated GitHub CLI with a full checkout.
 
-1. On clean `main`, run `just release-prepare X.Y.Z` or `just release-prepare X.Y.Z-beta.N`. The recipe updates both Cargo files and prepends release notes. Betas cover changes since the previous tag. Stable releases cover all changes since the previous stable tag and preserve the beta sections.
+1. On clean `main`, run `just release-prepare X.Y.Z` or `just release-prepare X.Y.Z-beta.N`. The recipe updates both Cargo files and prepends release notes. Betas cover changes since the previous tag. Stable releases include changes since the previous stable tag and remove only the matching `vX.Y.Z-beta.N` sections from `CHANGELOG.md`.
 2. Review the draft for user impact, migration steps, and breaking changes. Keep the exact `## vX.Y.Z` or `## vX.Y.Z-beta.N` heading for cargo-dist. Commit the three files together as `chore(release): vX.Y.Z` (include the beta suffix when applicable) and push to `main`.
 3. After the main push CI run succeeds, run `just release X.Y.Z` or `just release X.Y.Z-beta.N`. It verifies the clean checkout, remote revision, unused tag, package versions, release notes, and CI before pushing only that tag. The cargo-dist workflow repeats the version, notes, and CI checks before creating the GitHub Release and publishing to npm, Homebrew, and crates.io.
 

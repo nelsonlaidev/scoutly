@@ -12,7 +12,9 @@ mkdir src
 echo 'fn main() {}' >src/main.rs
 printf '[package]\nname = "scoutly"\nversion = "0.6.0-beta.2"\nedition = "2024"\n' >Cargo.toml
 cargo generate-lockfile
-printf '## v0.6.0-beta.2\n\n- Previous notes.\n' >CHANGELOG.md
+printf '## v0.5.0\n\n- Stable notes.\n\n## v0.5.0-beta.1\n\n- Older beta.\n' >older
+printf '## v0.6.0-beta.2\n\n### Added\n\n- Previous notes.\n\n' >CHANGELOG.md
+cat older >>CHANGELOG.md
 cat >git <<'GIT'
 #!/usr/bin/env bash
 set -eu
@@ -25,7 +27,9 @@ case "$1 $2" in
     'cliff --use-branch-tags')
         echo "$*" >cliff-args
         while [[ $1 != --tag ]]; do shift; done
-        printf '## %s\n\n- New notes.\n' "$2" >CHANGELOG.md
+        printf '## %s\n\n- New notes.\n\n' "$2" >new
+        cat new CHANGELOG.md >combined
+        mv combined CHANGELOG.md
         ;;
     'tag v0.6.0' | 'push --no-follow-tags') echo "$*" >>published ;;
     *) echo "Unexpected git command: $*" >&2; exit 1 ;;
@@ -54,6 +58,7 @@ mkdir original
 cp Cargo.toml Cargo.lock CHANGELOG.md original/
 echo 'compile_error!("test rollback");' >src/main.rs
 expect_failure "test rollback" prepare 0.6.0-beta.10
+expect_failure "test rollback" prepare 0.6.0
 for file in Cargo.toml Cargo.lock CHANGELOG.md; do
     cmp "original/$file" "$file"
 done
@@ -61,8 +66,10 @@ done
 echo 'fn main() {}' >src/main.rs
 bash "$release" prepare 0.6.0-beta.10
 grep -Fq -- '--use-branch-tags --unreleased' cliff-args
+cat new original/CHANGELOG.md | cmp - CHANGELOG.md
 bash "$release" prepare 0.6.0
 grep -Fq -- 'v0.5.0..HEAD --ignore-tags' cliff-args
+cat new older | cmp - CHANGELOG.md
 expect_failure "must be newer" prepare 0.6.0-beta.11
 cp Cargo.lock current.lock
 cp original/Cargo.lock Cargo.lock
