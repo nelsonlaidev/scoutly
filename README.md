@@ -6,6 +6,37 @@ problems, and checking discovered links and images.
 Scoutly provides a script-friendly CLI, a keyboard-driven terminal interface,
 and an idiomatic asynchronous Rust library.
 
+## Quick start
+
+```sh
+scoutly example.com
+```
+
+When Scoutly finds a broken link, **Found on** identifies the page to edit.
+Here is an excerpt from the [local demo](tests/fixtures/site/index.html).
+
+```text
+- Broken link: http://127.0.0.1:8765/broken (HTTP 404) [broken-link]
+  Link: http://127.0.0.1:8765/broken
+  Found on: http://127.0.0.1:8765/
+```
+
+Run `scoutly` without arguments, enter the URL, and select **Run audit**.
+Press **4** for Links and select the failing row to see the original link text.
+
+![Scoutly Links view with the HTTP 404 selected and the referring page and anchor text in the detail pane](docs/broken-link.png)
+
+To reproduce this example from a checkout, run
+`python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/fixtures/site`.
+In a second terminal, run `cargo run --locked -- http://127.0.0.1:8765` for
+the report or `cargo run --locked` for the interactive view.
+
+Scoutly crawls same-origin HTML and checks referenced external links and images.
+Path filters limit which pages it explores. It parses the HTML response
+without running JavaScript. Image checks use HTTP status and content type.
+See [configuration](#configuration), [crawl scope](#page-scope-and-local-rule-ignores),
+and [CI checks](#ci-checks) for more control.
+
 ## Highlights
 
 - Crawl same-origin HTML pages with configurable depth, page, concurrency, and
@@ -14,7 +45,7 @@ and an idiomatic asynchronous Rust library.
 - Flag common SEO problems involving titles, meta descriptions, H1 headings,
   image alt text, thin content, and Open Graph metadata.
 - Respect robots.txt rules and discover pages from XML and gzip sitemaps.
-- Explore results interactively or emit text and machine-readable JSON reports.
+- Explore results interactively or export text, JSON, or offline HTML reports.
 
 ## Installation
 
@@ -98,6 +129,86 @@ audit without closing the interface; on other screens it exits normally.
 
 Running without a URL when standard input or standard output is not attached
 to a terminal fails instead of waiting for interactive input.
+
+### CI checks
+
+Use the CLI built from this checkout for the new flags and HTML format.
+The v0.6.0 release predates these features.
+
+```sh
+scoutly example.com --format html > audit.html
+scoutly example.com --format json > previous.json
+scoutly example.com --format json --fail-on error --baseline previous.json > current.json
+```
+
+HTML reports open offline and include the referring pages for link and image
+issues. JSON reports retain every finding, even when comparing against a
+baseline. Keep the input and output files separate.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | Audit completed and no configured threshold was reached |
+| 1 | Configuration, baseline, audit, or output error |
+| 2 | Invalid command-line arguments |
+| 3 | Completed report contains findings that meet the threshold |
+| 130 | Audit interrupted with Ctrl+C |
+
+By default, findings do not change the exit status. With a target URL, use
+`--fail-on error` for errors or `--fail-on warning` for warnings and errors.
+The check uses final severities after rule overrides and ignores. Scoutly
+writes the report before returning status 3.
+
+`--baseline FILE` requires `--fail-on` and a previous Scoutly JSON report
+with the same normalized starting URL. Findings match by issue code, target
+type, and target URL. Scoutly compares the error count per match and, for
+`warning`, the combined warning and error count. This catches extra occurrences
+and severity increases even when the order, messages, or timestamps change.
+Resolved issues do not fail the check. Keep crawl scope and rules consistent
+across runs. Expanding scope can introduce new findings, and shrinking it can
+hide old ones. Reports do not record the full crawl configuration.
+
+### GitHub Action
+
+This example runs from a Scoutly checkout on a Linux runner with the project
+toolchain. It saves the report even when findings fail the audit step.
+
+```yaml
+name: Website audit
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          cargo build --locked
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - uses: ./
+        id: audit
+        with:
+          version: local
+          target: https://example.com
+          fail-on: error
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.audit.outputs.report-path != ''
+        with:
+          name: scoutly-report
+          path: ${{ steps.audit.outputs.report-path }}
+```
+
+For a separate project, pin `nelsonlaidev/scoutly` to a revision containing
+`action.yml` in the `uses` field. Set `version` to an exact release number
+without the `v` prefix to download and verify a release archive on Linux
+(glibc) or macOS, x86-64 or ARM64. Choose a release that supports the flags
+you use. For example, `version: 0.6.0` supports report-only audits.
+`version: local` uses the executable on `PATH`.
+
+Optional inputs include `config`, `fail-on`, and `baseline`. Both file paths
+are relative to the workspace unless absolute. The action returns the CLI
+status, exposes it as `exit-code`, and sets `report-path` when a report is
+available. It requires no publishing credentials.
 
 ### TUI
 
@@ -189,6 +300,32 @@ focused on high-confidence findings:
 - `missing_og_image`
 - `missing_og_url`
 - `missing_og_type`
+
+Five additional SEO rules are opt-in. This example enables them at suggested
+levels.
+
+```toml
+[rules]
+missing_canonical = "info"
+invalid_canonical = "warning"
+conflicting_canonical = "warning"
+noindex = "info"
+duplicate_title = "warning"
+```
+
+- Canonical checks read `<link rel="canonical">` in the document head. Relative
+  URLs resolve against the document base. Missing tags may be intentional.
+  Empty, unresolvable, non-HTTP(S), credential-bearing, fragment-bearing, or
+  port-zero targets are invalid. Distinct valid destinations conflict.
+  Repeating the same destination is allowed. Canonicals alone cause no requests.
+- `noindex` detects `noindex` or `none` in generic robots meta tags. Agent-specific
+  tags and HTTP headers are outside this check. Use local ignores for intentional
+  exclusions such as staging or account pages.
+- `duplicate_title` compares nonblank titles after collapsing whitespace and
+  lowercasing. It reports each matching page in discovery order, counting a
+  final URL once across redirects and fragments. It skips non-2xx pages,
+  pages marked noindex, and pages with conflicting canonicals or a canonical\n  pointing elsewhere.
+  Shared titles can be intentional, for example across localized pages.
 
 The enabled defaults are:
 
@@ -304,7 +441,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Pass a Tokio `mpsc::Sender<Progress>` as the third argument to receive progress
-snapshots. Closing its receiver cancels the audit with
+snapshots. Concurrent checks emit progress in completion order while the final
+report preserves discovery order. Closing the receiver cancels the audit with
 `AuditError::ProgressClosed`; dropping the audit future cancels in-flight work
 without returning a partial report.
 
@@ -347,6 +485,25 @@ just test
 just test-cover
 just docs
 ```
+
+### Local benchmark
+
+Run `cargo build --release --locked` followed by `python3 scripts/benchmark.py`
+on macOS or Linux with GNU time on Linux. The loopback server links the home
+page to every other page. All pages reference one shared image. Each run
+starts a new CLI process, disables robots and sitemaps, and writes JSON.
+
+These are medians of three runs per row on an Apple M4 Max with 36 GiB of
+memory running macOS 27.2.1. Time includes process startup and output.
+Peak RSS measures the CLI process. The server, connection setup, and small
+synthetic responses make these results specific to this fixture.
+
+| Pages | Concurrency | Requests per run | Elapsed | Peak RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | 200 | 46 ms | 11.7 MiB |
+| 100 | 10 | 200 | 31 ms | 12.3 MiB |
+| 500 | 1 | 1,000 | 158 ms | 14.7 MiB |
+| 500 | 10 | 1,000 | 118 ms | 15.5 MiB |
 
 Tests use deterministic local HTTP servers and do not depend on public
 websites. CI checks formatting, Clippy with warnings denied, documentation,

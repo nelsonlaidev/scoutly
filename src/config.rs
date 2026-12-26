@@ -43,6 +43,7 @@ const YAML_MAX_MERGE_KEYS: usize = 0;
 pub enum OutputFormat {
     Text,
     Json,
+    Html,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ValueEnum)]

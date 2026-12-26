@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use scoutly::{Phase, Progress, ProgressMode, ResourceProgress};
 
-const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
 const FRAME_LINES: usize = 3;
 
 pub(crate) struct ProgressDisplay<'a, W> {
@@ -56,14 +56,18 @@ where
             return Ok(());
         }
 
-        let now = Instant::now();
-        let phase = snapshot.phase;
         self.latest = Some(snapshot);
+        self.refresh()
+    }
 
-        if self.should_render(phase, now) {
+    // A throttled update must still appear if the next request stalls.
+    pub(crate) fn refresh(&mut self) -> io::Result<()> {
+        let now = Instant::now();
+        if let Some(snapshot) = &self.latest
+            && self.should_render(snapshot.phase, now)
+        {
             self.render(now)?;
         }
-
         Ok(())
     }
 
@@ -74,12 +78,7 @@ where
 
         self.closed = true;
 
-        let now = Instant::now();
-        let phase = self.latest.as_ref().map(|snapshot| snapshot.phase);
-
-        if phase.is_some_and(|phase| self.should_render(phase, now)) {
-            self.render(now)?;
-        }
+        self.refresh()?;
 
         if self.terminal && self.rendered {
             write!(self.writer, "\x1b[{FRAME_LINES}A")?;
@@ -141,6 +140,7 @@ where
         self.rendered = true;
         self.last_rendered = Some(now);
         self.last_phase = snapshot.phase;
+        self.latest = None;
 
         Ok(())
     }
@@ -288,6 +288,27 @@ mod tests {
         always.close().unwrap();
         let output = String::from_utf8(always_output).unwrap();
         assert!(output.starts_with("[crawl] pages 1/2"));
+    }
+
+    #[test]
+    fn refresh_displays_pending_resource_progress_once() {
+        let mut output = Vec::new();
+        let mut display = ProgressDisplay::new(ProgressMode::Always, &mut output, false, 80);
+        let mut snapshot = progress(Phase::Links);
+        snapshot.links.checked = 0;
+        display.update(snapshot).unwrap();
+        display.update(progress(Phase::Links)).unwrap();
+        display.last_rendered = Some(std::time::Instant::now() - super::REFRESH_INTERVAL);
+        display.refresh().unwrap();
+        display.last_rendered = None;
+        display.refresh().unwrap();
+        assert_eq!(
+            String::from_utf8(output)
+                .unwrap()
+                .matches("links 1/3")
+                .count(),
+            1
+        );
     }
 
     #[test]

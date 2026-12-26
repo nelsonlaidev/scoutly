@@ -178,22 +178,20 @@ async fn crawl_batch(
     let batch_transport = transport.clone();
     let batch_options = Arc::clone(options);
     let batch_policy = redirect_policy.clone();
-    let crawled = reporter
-        .with_receiver_open(run_ordered(batch, options.concurrency, move |queued| {
+    run_ordered(
+        batch,
+        options.concurrency,
+        move |queued| {
             let transport = batch_transport.clone();
             let options = Arc::clone(&batch_options);
             let policy = batch_policy.clone();
 
             async move { crawl_page(queued, &transport, &policy, &options).await }
-        }))
-        .await?
-        .map_err(AuditError::WorkerTask)?;
-
-    for result in &crawled {
-        reporter.page_crawled(&result.queued.url).await?;
-    }
-
-    Ok(crawled)
+        },
+        reporter,
+        async |reporter, result| reporter.page_crawled(&result.queued.url).await,
+    )
+    .await
 }
 
 async fn crawl_page(

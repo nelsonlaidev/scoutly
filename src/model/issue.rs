@@ -22,6 +22,11 @@ impl Severity {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum IssueCode {
+    MissingCanonical,
+    InvalidCanonical,
+    ConflictingCanonical,
+    Noindex,
+    DuplicateTitle,
     MissingTitle,
     TitleTooShort,
     TitleTooLong,
@@ -53,6 +58,11 @@ impl IssueCode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::MissingCanonical => "missing-canonical",
+            Self::InvalidCanonical => "invalid-canonical",
+            Self::ConflictingCanonical => "conflicting-canonical",
+            Self::Noindex => "noindex",
+            Self::DuplicateTitle => "duplicate-title",
             Self::MissingTitle => "missing-title",
             Self::TitleTooShort => "title-too-short",
             Self::TitleTooLong => "title-too-long",
@@ -155,6 +165,11 @@ mod tests {
         }
 
         for code in [
+            IssueCode::MissingCanonical,
+            IssueCode::InvalidCanonical,
+            IssueCode::ConflictingCanonical,
+            IssueCode::Noindex,
+            IssueCode::DuplicateTitle,
             IssueCode::MissingTitle,
             IssueCode::TitleTooShort,
             IssueCode::TitleTooLong,

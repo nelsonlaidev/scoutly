@@ -14,6 +14,7 @@ macro_rules! selector {
 }
 
 static BASE_SELECTOR: LazyLock<Selector> = selector!("base[href]");
+static CANONICAL_SELECTOR: LazyLock<Selector> = selector!("head link[rel]");
 static TITLE_SELECTOR: LazyLock<Selector> = selector!("title");
 static H1_SELECTOR: LazyLock<Selector> = selector!("h1");
 static META_SELECTOR: LazyLock<Selector> = selector!("meta");
@@ -128,6 +129,10 @@ impl ImageReference {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ParsedPage {
+    pub(crate) canonical: Option<Url>,
+    pub(crate) invalid_canonical: bool,
+    pub(crate) conflicting_canonical: bool,
+    pub(crate) noindex: bool,
     pub(crate) title: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) headings: Headings,
@@ -145,7 +150,43 @@ pub(crate) fn parse_html(input: &[u8], page_url: &Url) -> ParsedPage {
     let metadata = extract_metadata(&document, &document_base_url);
     let (images, image_alt_texts) = extract_images(&document, &document_base_url);
 
+    let mut canonical = None;
+    let mut invalid_canonical = false;
+    let mut conflicting_canonical = false;
+    for link in document.select(&CANONICAL_SELECTOR) {
+        if !link
+            .attr("rel")
+            .unwrap_or_default()
+            .split_ascii_whitespace()
+            .any(|rel| rel.eq_ignore_ascii_case("canonical"))
+        {
+            continue;
+        }
+        let url = link
+            .attr("href")
+            .map(str::trim)
+            .filter(|href| !href.is_empty())
+            .and_then(|href| resolve_url(href, &document_base_url))
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.fragment().is_none()
+                    && url.port() != Some(0)
+            });
+        if let Some(url) = url {
+            conflicting_canonical |= canonical.as_ref().is_some_and(|first| first != &url);
+            canonical.get_or_insert(url);
+        } else {
+            invalid_canonical = true;
+        }
+    }
+
     ParsedPage {
+        canonical,
+        invalid_canonical,
+        conflicting_canonical,
+        noindex: metadata.noindex,
         title: first_element_text(&document, &TITLE_SELECTOR),
         description: metadata.description,
         headings: Headings {
@@ -346,6 +387,7 @@ fn extract_image_references(
 
 #[derive(Default)]
 struct Metadata {
+    noindex: bool,
     description: Option<String>,
     open_graph: OpenGraph,
     open_graph_images: Vec<String>,
@@ -358,6 +400,17 @@ fn extract_metadata(document: &Html, base_url: &Url) -> Metadata {
         let Some(content) = element.attr("content") else {
             continue;
         };
+
+        if element
+            .attr("name")
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("robots"))
+        {
+            metadata.noindex |= content
+                .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                .any(|token| {
+                    token.eq_ignore_ascii_case("noindex") || token.eq_ignore_ascii_case("none")
+                });
+        }
 
         if metadata.description.is_none()
             && element

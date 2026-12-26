@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 
-use scoutly::{Image, Issue, Link, OutputFormat, Report, Severity, TargetType};
+use scoutly::{OutputFormat, Report, Severity, TargetType};
 use thiserror::Error;
 use time::UtcOffset;
 
@@ -13,6 +14,7 @@ pub(crate) enum OutputError {
 pub(crate) fn format_report(report: &Report, format: OutputFormat) -> Result<String, OutputError> {
     match format {
         OutputFormat::Json => Ok(serde_json::to_string_pretty(report)?),
+        OutputFormat::Html => Ok(format_html_report(report)),
         OutputFormat::Text => Ok(format_text_report(report)),
     }
 }
@@ -58,33 +60,7 @@ fn format_text_report(report: &Report) -> String {
         return lines.join("\n");
     }
 
-    let links_by_url = if report
-        .issues
-        .iter()
-        .any(|issue| issue.target.target_type == TargetType::Link)
-    {
-        report
-            .links
-            .iter()
-            .map(|link| (link.url.as_str(), link))
-            .collect::<HashMap<_, _>>()
-    } else {
-        HashMap::new()
-    };
-
-    let images_by_url = if report
-        .issues
-        .iter()
-        .any(|issue| issue.target.target_type == TargetType::Image)
-    {
-        report
-            .images
-            .iter()
-            .map(|image| (image.url.as_str(), image))
-            .collect::<HashMap<_, _>>()
-    } else {
-        HashMap::new()
-    };
+    let sources = referring_pages(report);
 
     let mut grouped = [Vec::new(), Vec::new(), Vec::new()];
 
@@ -105,7 +81,19 @@ fn format_text_report(report: &Report) -> String {
         lines.extend([String::new(), format!("{heading} ({})", issues.len())]);
 
         for issue in issues {
-            append_issue(&mut lines, issue, &links_by_url, &images_by_url);
+            let target_label = match issue.target.target_type {
+                TargetType::Page => "Page",
+                TargetType::Link => "Link",
+                TargetType::Image => "Image",
+            };
+            lines.extend([
+                format!("- {} [{}]", issue.message, issue.code.as_str()),
+                format!("  {target_label}: {}", issue.target.url),
+            ]);
+            if let Some(pages) = sources.get(&(issue.target.target_type, issue.target.url.as_str()))
+            {
+                lines.extend(pages.iter().map(|page| format!("  Found on: {page}")));
+            }
         }
     }
 
@@ -117,52 +105,109 @@ fn format_count(count: usize, singular: &str, plural: &str) -> String {
     format!("{count} {label}")
 }
 
-fn append_issue(
-    lines: &mut Vec<String>,
-    issue: &Issue,
-    links_by_url: &HashMap<&str, &Link>,
-    images_by_url: &HashMap<&str, &Image>,
-) {
-    let target_label = match issue.target.target_type {
-        TargetType::Page => "Page",
-        TargetType::Link => "Link",
-        TargetType::Image => "Image",
-    };
-
-    lines.extend([
-        format!("- {} [{}]", issue.message, issue.code.as_str()),
-        format!("  {target_label}: {}", issue.target.url),
-    ]);
-
-    match issue.target.target_type {
-        TargetType::Link => append_occurrences(
-            lines,
-            links_by_url
-                .get(issue.target.url.as_str())
-                .into_iter()
-                .flat_map(|link| link.found_on.iter())
-                .map(|occurrence| occurrence.page_url.as_str()),
-        ),
-        TargetType::Image => append_occurrences(
-            lines,
-            images_by_url
-                .get(issue.target.url.as_str())
-                .into_iter()
-                .flat_map(|image| image.found_on.iter())
-                .map(|occurrence| occurrence.page_url.as_str()),
-        ),
-        TargetType::Page => {}
+fn referring_pages(report: &Report) -> HashMap<(TargetType, &str), Vec<&str>> {
+    let mut sources: HashMap<_, Vec<_>> = report
+        .issues
+        .iter()
+        .filter(|issue| issue.target.target_type != TargetType::Page)
+        .map(|issue| {
+            (
+                (issue.target.target_type, issue.target.url.as_str()),
+                Vec::new(),
+            )
+        })
+        .collect();
+    if sources.is_empty() {
+        return sources;
     }
-}
-
-fn append_occurrences<'a>(lines: &mut Vec<String>, page_urls: impl Iterator<Item = &'a str>) {
-    let mut seen = HashSet::new();
-
-    for page_url in page_urls {
-        if seen.insert(page_url) {
-            lines.push(format!("  Found on: {page_url}"));
+    for link in &report.links {
+        if let Some(pages) = sources.get_mut(&(TargetType::Link, link.url.as_str())) {
+            pages.extend(link.found_on.iter().map(|item| item.page_url.as_str()));
         }
     }
+    for image in &report.images {
+        if let Some(pages) = sources.get_mut(&(TargetType::Image, image.url.as_str())) {
+            pages.extend(image.found_on.iter().map(|item| item.page_url.as_str()));
+        }
+    }
+    for pages in sources.values_mut() {
+        let mut seen = HashSet::new();
+        pages.retain(|page| seen.insert(*page));
+    }
+    sources
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn format_html_report(report: &Report) -> String {
+    let summary = &report.summary;
+    let counts = &summary.issues;
+    let mut html = format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Scoutly audit · {url}</title>
+<style>{css}</style></head><body><main>
+<header><strong>Scoutly</strong> <time>{date}</time></header>
+<h1>{url}</h1>
+<p>{pages} pages · {links} links · {images} images</p>
+<section aria-label="Issue counts">
+<div><b>{total}</b> Total issues</div>
+<div class="error"><b>{errors}</b> Errors</div>
+<div class="warning"><b>{warnings}</b> Warnings</div>
+<div class="info"><b>{info}</b> Info</div>
+</section>"#,
+        css = include_str!("report.css"),
+        url = escape_html(&report.url),
+        date = audited_timestamp(report.audited_at),
+        pages = summary.pages,
+        links = summary.links.total,
+        images = summary.images.total,
+        total = counts.total,
+        errors = counts.error,
+        warnings = counts.warning,
+        info = counts.info
+    );
+    if report.issues.is_empty() {
+        html.push_str("<p>No issues found.</p>");
+    } else {
+        let sources = referring_pages(report);
+        for severity in [Severity::Error, Severity::Warning, Severity::Info] {
+            for issue in report
+                .issues
+                .iter()
+                .filter(|issue| issue.severity == severity)
+            {
+                let target = &issue.target;
+                write!(
+                    html,
+                    r#"<article><strong class="{level}">{level}</strong> <code>{code}</code>
+<h2>{message}</h2><p><span>{kind}</span> {url}</p>"#,
+                    level = severity.as_str(),
+                    code = issue.code.as_str(),
+                    message = escape_html(&issue.message),
+                    kind = target.target_type.as_str(),
+                    url = escape_html(&target.url)
+                )
+                .unwrap();
+                if let Some(pages) = sources.get(&(target.target_type, target.url.as_str())) {
+                    for page in pages {
+                        write!(html, "<p><span>Found on</span> {}</p>", escape_html(page)).unwrap();
+                    }
+                }
+                html.push_str("</article>");
+            }
+        }
+    }
+    html.push_str("</main></body></html>");
+    html
 }
 
 fn audited_timestamp(value: time::OffsetDateTime) -> String {
@@ -338,6 +383,15 @@ mod tests {
         };
 
         let output = format_text_report(&report);
+        let mut malicious = report.clone();
+        malicious.issues[0].message = "</h2><script>alert(1)</script>".into();
+        malicious.images[0].found_on[0].page_url = "<img src=x> & 'test'".into();
+        let html = format_report(&malicious, OutputFormat::Html).unwrap();
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("&lt;img src=x&gt; &amp; &#39;test&#39;"));
+        assert!(!html.contains("<script"));
+        assert_eq!(html.matches("<article>").count(), report.issues.len());
+        assert_eq!(html.matches("Found on").count(), 2);
 
         for expected in [
             "Audited: 2026-08-02T12:00:00.123Z",

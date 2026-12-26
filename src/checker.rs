@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use tokio::task::JoinError;
 use url::Url;
 
+use crate::AuditError;
 use crate::concurrent::run_ordered;
 use crate::crawler::CrawledPage;
 use crate::html::ImageReference;
+use crate::progress::ProgressReporter;
 use crate::resource::{ResourceChecker, ResourceResult};
 use crate::url_compat::normalize_url;
 
@@ -51,17 +52,24 @@ pub(crate) async fn check_links(
     urls: Vec<Url>,
     checker: Arc<ResourceChecker>,
     concurrency: usize,
-) -> Result<Vec<CheckedLink>, JoinError> {
-    run_ordered(urls, concurrency, move |url| {
-        let checker = Arc::clone(&checker);
-        async move {
-            let result = checker.check(Some(&url)).await;
-            CheckedLink {
-                url: url.to_string(),
-                result,
+    reporter: &mut ProgressReporter,
+) -> Result<Vec<CheckedLink>, AuditError> {
+    run_ordered(
+        urls,
+        concurrency,
+        move |url| {
+            let checker = Arc::clone(&checker);
+            async move {
+                let result = checker.check(Some(&url)).await;
+                CheckedLink {
+                    url: url.to_string(),
+                    result,
+                }
             }
-        }
-    })
+        },
+        reporter,
+        async |reporter, result| reporter.link_checked(&result.url).await,
+    )
     .await
 }
 
@@ -69,18 +77,25 @@ pub(crate) async fn check_images(
     inputs: Vec<ImageInput>,
     checker: Arc<ResourceChecker>,
     concurrency: usize,
-) -> Result<Vec<CheckedImage>, JoinError> {
-    run_ordered(inputs, concurrency, move |input| {
-        let checker = Arc::clone(&checker);
-        async move {
-            let result = checker.check(input.url.as_ref()).await;
-            CheckedImage {
-                key: input.key,
-                url: input.display_url,
-                result,
+    reporter: &mut ProgressReporter,
+) -> Result<Vec<CheckedImage>, AuditError> {
+    run_ordered(
+        inputs,
+        concurrency,
+        move |input| {
+            let checker = Arc::clone(&checker);
+            async move {
+                let result = checker.check(input.url.as_ref()).await;
+                CheckedImage {
+                    key: input.key,
+                    url: input.display_url,
+                    result,
+                }
             }
-        }
-    })
+        },
+        reporter,
+        async |reporter, result| reporter.image_checked(&result.url).await,
+    )
     .await
 }
 

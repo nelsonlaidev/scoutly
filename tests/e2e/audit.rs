@@ -143,3 +143,161 @@ fn audit_outputs_match_fixtures() {
 
     assert!(text_output.stderr.is_empty());
 }
+
+#[test]
+fn thresholds_use_reported_severity_and_preserve_output() {
+    let server = TestServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let config = render_audit_config(&dir, server.origin(), "audit.yaml");
+    let output = run(&[
+        server.origin(),
+        "--config",
+        config.to_str().unwrap(),
+        "--fail-on=error",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    assert_json_fixture(
+        "output/report.json",
+        &normalize_json_report(&output.stdout, server.origin()),
+    );
+    let html = run(&[
+        server.origin(),
+        "--config",
+        config.to_str().unwrap(),
+        "--format=html",
+        "--fail-on=warning",
+    ]);
+    assert_eq!(html.status.code(), Some(3));
+    let html = String::from_utf8(html.stdout).unwrap();
+    assert_eq!(html.matches("<article>").count(), 4);
+    assert!(html.contains(&format!("<span>Found on</span> {}/", server.origin())));
+    let clean = run(&[
+        &format!("{}/sitemap-only", server.origin()),
+        "--no-config",
+        "--no-sitemaps",
+        "--fail-on=warning",
+    ]);
+    assert_command_succeeded("clean page", &clean);
+    let config = dir.path().join("rules.toml");
+    for (rules, level, status) in [
+        ("", "error", 3),
+        ("broken_link = \"warning\"", "error", 0),
+        ("broken_link = \"warning\"", "warning", 3),
+        ("broken_link = \"off\"", "warning", 0),
+        ("broken_link = \"info\"", "warning", 0),
+    ] {
+        fs::write(
+            &config,
+            format!("max_depth = 0\nsitemaps = false\n[rules]\n{rules}\n"),
+        )
+        .unwrap();
+        let output = run(&[
+            server.origin(),
+            "--config",
+            config.to_str().unwrap(),
+            "--fail-on",
+            level,
+        ]);
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        assert!(output.stdout.starts_with(b"Scoutly Audit Report"));
+    }
+    fs::write(
+        &config,
+        format!(
+            r#"max_depth = 0
+sitemaps = false
+[[ignore_rules]]
+url_prefix = "{}/broken"
+rules = ["broken_link"]
+"#,
+            server.origin()
+        ),
+    )
+    .unwrap();
+    let ignored = run(&[
+        server.origin(),
+        "--config",
+        config.to_str().unwrap(),
+        "--fail-on=warning",
+    ]);
+    assert_command_succeeded("ignored link", &ignored);
+    assert!(
+        String::from_utf8(ignored.stdout)
+            .unwrap()
+            .contains("1 broken")
+    );
+    for args in [
+        vec!["--fail-on=error"],
+        vec![server.origin(), "--fail-on=info"],
+        vec![server.origin(), "--baseline=x"],
+    ] {
+        assert_eq!(run(&args).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn baseline_matches_targets_and_counts_without_changing_the_current_report() {
+    let server = TestServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("previous.json");
+    let config = render_audit_config(&dir, server.origin(), "audit.yaml");
+    let args = [
+        server.origin(),
+        "--config",
+        config.to_str().unwrap(),
+        "--fail-on=warning",
+        "--baseline",
+        path.to_str().unwrap(),
+    ];
+    let first = run(&args[..3]);
+    let mut previous: scoutly::Report = serde_json::from_slice(&first.stdout).unwrap();
+    previous.issues.reverse();
+    previous.audited_at = time::OffsetDateTime::UNIX_EPOCH;
+    previous.issues[0].message.clear();
+    let compare = |baseline: &scoutly::Report, expected| {
+        let mut baseline = baseline.clone();
+        baseline.refresh_summary();
+        fs::write(&path, serde_json::to_vec(&baseline).unwrap()).unwrap();
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        assert_json_fixture(
+            "output/report.json",
+            &normalize_json_report(&output.stdout, server.origin()),
+        );
+    };
+    compare(&previous, 0);
+    let saved = previous.issues.remove(0);
+    compare(&previous, 3);
+    previous.issues.push(saved.clone());
+    previous.issues.push(saved.clone());
+    compare(&previous, 0);
+    previous.issues.pop();
+    previous.issues.last_mut().unwrap().severity = scoutly::Severity::Warning;
+    compare(&previous, 3);
+    previous
+        .issues
+        .last_mut()
+        .unwrap()
+        .target
+        .url
+        .push_str("-other");
+    compare(&previous, 3);
+    let inconsistent = serde_json::to_vec(&previous).unwrap();
+    previous.refresh_summary();
+    previous.url.push_str("other");
+    for bytes in [
+        b"{".to_vec(),
+        inconsistent,
+        serde_json::to_vec(&previous).unwrap(),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("baseline")
+        );
+    }
+}

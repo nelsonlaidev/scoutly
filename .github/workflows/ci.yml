@@ -100,6 +100,52 @@ jobs:
       - name: Run Rust tests and contract harness
         run: cargo +1.96.0 test --locked
 
+      - name: Serve the local audit fixture
+        if: runner.os == 'Linux'
+        run: |
+          cargo +1.96.0 build --locked
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/fixtures/site > "$RUNNER_TEMP/site.log" 2>&1 &
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8765/guide.html
+
+      - name: Audit a clean page
+        if: runner.os == 'Linux'
+        uses: ./
+        with:
+          version: local
+          target: http://127.0.0.1:8765/guide.html
+          fail-on: error
+
+      - name: Audit a broken link
+        if: runner.os == 'Linux'
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          version: local
+          target: http://127.0.0.1:8765/
+          fail-on: error
+
+      - name: Verify failure and saved report
+        if: runner.os == 'Linux'
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          STATUS: ${{ steps.broken.outputs.exit-code }}
+          REPORT: ${{ steps.broken.outputs.report-path }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$STATUS" = 3
+          jq -e '.summary.links.broken == 1' "$REPORT"
+
+      - name: Accept the same findings against the saved baseline
+        if: runner.os == 'Linux'
+        uses: ./
+        with:
+          version: local
+          target: http://127.0.0.1:8765/
+          fail-on: error
+          baseline: ${{ steps.broken.outputs.report-path }}
+
   rust-security:
     name: Rust Security Audit
     runs-on: ubuntu-latest

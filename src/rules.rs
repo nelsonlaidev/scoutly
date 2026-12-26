@@ -28,6 +28,11 @@ impl RuleLevel {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
+    MissingCanonical,
+    InvalidCanonical,
+    ConflictingCanonical,
+    Noindex,
+    DuplicateTitle,
     MissingTitle,
     TitleTooShort,
     TitleTooLong,
@@ -56,7 +61,12 @@ pub enum Rule {
 }
 
 impl Rule {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 30] = [
+        Self::MissingCanonical,
+        Self::InvalidCanonical,
+        Self::ConflictingCanonical,
+        Self::Noindex,
+        Self::DuplicateTitle,
         Self::MissingTitle,
         Self::TitleTooShort,
         Self::TitleTooLong,
@@ -87,6 +97,11 @@ impl Rule {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::MissingCanonical => "missing_canonical",
+            Self::InvalidCanonical => "invalid_canonical",
+            Self::ConflictingCanonical => "conflicting_canonical",
+            Self::Noindex => "noindex",
+            Self::DuplicateTitle => "duplicate_title",
             Self::MissingTitle => "missing_title",
             Self::TitleTooShort => "title_too_short",
             Self::TitleTooLong => "title_too_long",
@@ -132,7 +147,12 @@ impl Rule {
             | Self::LinkCheckBlocked
             | Self::ImageCheckBlocked => RuleLevel::Warning,
             Self::Redirect | Self::ImageRedirect => RuleLevel::Info,
-            Self::TitleTooShort
+            Self::MissingCanonical
+            | Self::InvalidCanonical
+            | Self::ConflictingCanonical
+            | Self::Noindex
+            | Self::DuplicateTitle
+            | Self::TitleTooShort
             | Self::TitleTooLong
             | Self::MetaDescriptionTooShort
             | Self::MetaDescriptionTooLong
@@ -155,6 +175,11 @@ impl fmt::Display for Rule {
 impl From<IssueCode> for Rule {
     fn from(code: IssueCode) -> Self {
         match code {
+            IssueCode::MissingCanonical => Self::MissingCanonical,
+            IssueCode::InvalidCanonical => Self::InvalidCanonical,
+            IssueCode::ConflictingCanonical => Self::ConflictingCanonical,
+            IssueCode::Noindex => Self::Noindex,
+            IssueCode::DuplicateTitle => Self::DuplicateTitle,
             IssueCode::MissingTitle => Self::MissingTitle,
             IssueCode::TitleTooShort => Self::TitleTooShort,
             IssueCode::TitleTooLong => Self::TitleTooLong,
@@ -187,6 +212,11 @@ impl From<IssueCode> for Rule {
 impl From<Rule> for IssueCode {
     fn from(rule: Rule) -> Self {
         match rule {
+            Rule::MissingCanonical => Self::MissingCanonical,
+            Rule::InvalidCanonical => Self::InvalidCanonical,
+            Rule::ConflictingCanonical => Self::ConflictingCanonical,
+            Rule::Noindex => Self::Noindex,
+            Rule::DuplicateTitle => Self::DuplicateTitle,
             Rule::MissingTitle => Self::MissingTitle,
             Rule::TitleTooShort => Self::TitleTooShort,
             Rule::TitleTooLong => Self::TitleTooLong,
@@ -230,7 +260,7 @@ mod tests {
 
     #[test]
     fn every_rule_has_the_expected_wire_name_and_default() {
-        assert_eq!(Rule::ALL.len(), 25);
+        assert_eq!(Rule::ALL.len(), 30);
 
         for rule in Rule::ALL {
             assert_eq!(
@@ -259,6 +289,6 @@ mod tests {
             counts
         });
 
-        assert_eq!(counts, [10, 2, 5, 8]);
+        assert_eq!(counts, [15, 2, 5, 8]);
     }
 }

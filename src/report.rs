@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use time::OffsetDateTime;
 
@@ -81,6 +81,14 @@ pub(crate) fn build_report(
             }
             Some(_) => {}
         }
+    }
+
+    if options
+        .rules
+        .get(&crate::Rule::DuplicateTitle)
+        .is_some_and(|level| level.severity().is_some())
+    {
+        issues.extend(duplicate_titles(crawled_pages));
     }
 
     for link in &links {
@@ -236,8 +244,86 @@ fn reachable_fields(
     )
 }
 
+fn duplicate_titles(pages: &[CrawledPage]) -> Vec<Issue> {
+    let mut seen = HashSet::new();
+    let mut titles = HashMap::new();
+    let mut candidates = Vec::new();
+    for crawled in pages {
+        let page = &crawled.page;
+        let Some(title) = page
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+        else {
+            continue;
+        };
+        let destination = normalize_url(&crawled.final_url, false);
+        if crawled.outside_scope
+            || !matches!(crawled.status_code, Some(200..=299))
+            || page.noindex
+            || page.conflicting_canonical
+            || page
+                .canonical
+                .as_ref()
+                .is_some_and(|url| url != &destination)
+            || !seen.insert(destination)
+        {
+            continue;
+        }
+        let title = title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        *titles.entry(title.clone()).or_insert(0usize) += 1;
+        candidates.push((&crawled.url, title));
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(url, title)| {
+            let count = titles[&title];
+            (count > 1).then(|| Issue {
+                code: IssueCode::DuplicateTitle,
+                severity: Severity::Warning,
+                message: format!("Page title is shared by {count} pages"),
+                target: IssueTarget {
+                    target_type: TargetType::Page,
+                    url: url.to_string(),
+                },
+            })
+        })
+        .collect()
+}
+
 fn analyze_page(page: &ParsedPage, target: IssueTarget) -> Vec<Issue> {
     let mut issues = Vec::new();
+
+    for (applies, code, message) in [
+        (
+            page.canonical.is_none() && !page.invalid_canonical,
+            IssueCode::MissingCanonical,
+            "Page has no canonical URL",
+        ),
+        (
+            page.invalid_canonical,
+            IssueCode::InvalidCanonical,
+            "Page has an invalid canonical URL",
+        ),
+        (
+            page.conflicting_canonical,
+            IssueCode::ConflictingCanonical,
+            "Page declares conflicting canonical URLs",
+        ),
+        (
+            page.noindex,
+            IssueCode::Noindex,
+            "Robots meta tag prevents indexing",
+        ),
+    ] {
+        if applies {
+            issues.push(issue(&target, code, Severity::Warning, message));
+        }
+    }
 
     issues.extend(validate_length(
         page.title.as_deref(),
@@ -649,6 +735,7 @@ mod tests {
     #[test]
     fn page_analysis_covers_length_heading_alt_content_and_open_graph_boundaries() {
         let healthy = ParsedPage {
+            canonical: Some(Url::parse("https://example.com/page").unwrap()),
             title: Some("t".repeat(50)),
             description: Some("d".repeat(160)),
             headings: Headings {
@@ -677,6 +764,7 @@ mod tests {
                 object_type: Some("website".to_owned()),
                 ..OpenGraph::default()
             },
+            ..ParsedPage::default()
         };
 
         assert!(analyze_page(&healthy, page_target()).is_empty());
@@ -733,6 +821,7 @@ mod tests {
         assert!(blank_codes.contains(&IssueCode::MissingMetaDescription));
 
         let boundaries = ParsedPage {
+            canonical: Some(Url::parse("https://example.com/page").unwrap()),
             title: Some("t".repeat(60)),
             description: Some("d".repeat(150)),
             headings: Headings {
@@ -894,6 +983,7 @@ mod tests {
                 alt: Some("Image".to_owned()),
             }],
             open_graph: OpenGraph::default(),
+            ..ParsedPage::default()
         };
         let crawled = vec![
             CrawledPage {

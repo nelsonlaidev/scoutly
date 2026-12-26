@@ -1,16 +1,18 @@
+use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Parser;
 use crossterm::terminal;
 use scoutly::{
     AuditError, Config, ConfigError, ConfigLoadOptions, ConfigOverrides, ConfigValidationError,
-    OutputFormat, ProgressMode, audit, load_config, resolve_config,
+    OutputFormat, ProgressMode, Report, Severity, audit, load_config, resolve_config,
 };
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-use crate::cli_progress::ProgressDisplay;
+use crate::cli_progress::{ProgressDisplay, REFRESH_INTERVAL};
 use crate::output::{OutputError, format_report};
 use crate::tui::{TuiError, run as run_tui};
 
@@ -26,6 +28,14 @@ const DEFAULT_TERMINAL_WIDTH: usize = 80;
 pub(crate) struct Cli {
     /// The website target URL to audit.
     target: Option<String>,
+
+    /// Exit with status 3 for issues at or above this severity.
+    #[arg(long, value_enum, requires = "target")]
+    fail_on: Option<FailOn>,
+
+    /// Compare against a previous JSON report and fail only on regressions.
+    #[arg(long, requires = "fail_on", value_name = "FILE")]
+    baseline: Option<PathBuf>,
 
     /// Path to a Scoutly config file.
     #[arg(long, conflicts_with = "no_config")]
@@ -124,6 +134,52 @@ pub(crate) struct Cli {
     progress: Option<ProgressMode>,
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum FailOn {
+    Error,
+    Warning,
+}
+
+impl FailOn {
+    fn triggered(self, report: &Report, baseline: Option<&Report>) -> bool {
+        let warnings = matches!(self, Self::Warning);
+        let counts = &report.summary.issues;
+        if counts.error == 0 && (!warnings || counts.warning == 0) {
+            return false;
+        }
+        let Some(previous) = baseline else {
+            return true;
+        };
+
+        // Compare cumulative counts at each severity so duplicate findings
+        // and escalations are independent of report order.
+        let mut available = HashMap::new();
+        for issue in &previous.issues {
+            let key = (issue.code, issue.target.target_type, &issue.target.url);
+            let (errors, actionable) = available.entry(key).or_insert((0usize, 0usize));
+            *errors += usize::from(issue.severity == Severity::Error);
+            *actionable += usize::from(issue.severity != Severity::Info);
+        }
+        for issue in &report.issues {
+            let key = (issue.code, issue.target.target_type, &issue.target.url);
+            let (errors, actionable) = available.entry(key).or_default();
+            if issue.severity == Severity::Error {
+                if *errors == 0 {
+                    return true;
+                }
+                *errors -= 1;
+            }
+            if warnings && issue.severity != Severity::Info {
+                if *actionable == 0 {
+                    return true;
+                }
+                *actionable -= 1;
+            }
+        }
+        false
+    }
+}
+
 impl Cli {
     fn resolve(self) -> Result<(Option<String>, Config), CliError> {
         let loaded = load_config(ConfigLoadOptions {
@@ -185,6 +241,21 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Output(#[from] OutputError),
 
+    #[error("read baseline {path}: {source}")]
+    ReadBaseline { path: PathBuf, source: io::Error },
+
+    #[error("invalid baseline {path}, expected a Scoutly JSON report: {source}")]
+    InvalidBaseline {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+
+    #[error("baseline must use the same start URL as this audit ({0})")]
+    BaselineTarget(String),
+
+    #[error("baseline summary is inconsistent with its findings, regenerate the JSON report")]
+    BaselineSummary,
+
     #[error("listen for interrupt: {0}")]
     Interrupt(#[source] io::Error),
 
@@ -214,20 +285,51 @@ impl CliError {
     }
 }
 
-pub(crate) async fn run(cli: Cli) -> Result<(), CliError> {
+pub(crate) async fn run(mut cli: Cli) -> Result<ExitCode, CliError> {
+    let fail_on = cli.fail_on;
+    let baseline_path = cli.baseline.take();
     let (target, config) = cli.resolve()?;
     let Some(target) = target else {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(CliError::TuiRequiresTerminal);
         }
 
-        return run_tui(config.into_audit_options()).await.map_err(|error| {
-            if matches!(error, TuiError::Cancelled) {
-                CliError::Cancelled
-            } else {
-                CliError::Tui(error)
-            }
-        });
+        return run_tui(config.into_audit_options())
+            .await
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|error| {
+                if matches!(error, TuiError::Cancelled) {
+                    CliError::Cancelled
+                } else {
+                    CliError::Tui(error)
+                }
+            });
+    };
+
+    let baseline = if let Some(path) = baseline_path {
+        let data = std::fs::read(&path).map_err(|source| CliError::ReadBaseline {
+            path: path.clone(),
+            source,
+        })?;
+        let report: Report = serde_json::from_slice(&data)
+            .map_err(|source| CliError::InvalidBaseline { path, source })?;
+        let start = scoutly::parse_target(&target).map_err(AuditError::InvalidTarget)?;
+        if report.url != start.as_str() {
+            return Err(CliError::BaselineTarget(start.to_string()));
+        }
+        if report.summary
+            != scoutly::Summary::calculate(
+                &report.pages,
+                &report.links,
+                &report.images,
+                &report.issues,
+            )
+        {
+            return Err(CliError::BaselineSummary);
+        }
+        Some(report)
+    } else {
+        None
     };
 
     let stdout = io::stdout();
@@ -245,7 +347,7 @@ pub(crate) async fn run(cli: Cli) -> Result<(), CliError> {
     let mut stdout = stdout.lock();
     let mut stderr = stderr.lock();
 
-    run_audit(
+    let report = run_audit(
         &target,
         config,
         &mut stdout,
@@ -253,7 +355,12 @@ pub(crate) async fn run(cli: Cli) -> Result<(), CliError> {
         stderr_is_terminal,
         width,
     )
-    .await
+    .await?;
+
+    if fail_on.is_some_and(|level| level.triggered(&report, baseline.as_ref())) {
+        return Ok(ExitCode::from(3));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn run_audit(
@@ -263,7 +370,7 @@ async fn run_audit(
     stderr: &mut impl Write,
     stderr_is_terminal: bool,
     terminal_width: usize,
-) -> Result<(), CliError> {
+) -> Result<Report, CliError> {
     let progress_mode = config.progress;
     let format = config.format;
     let options = config.into_audit_options();
@@ -276,6 +383,8 @@ async fn run_audit(
     tokio::pin!(audit);
     tokio::pin!(interrupt);
 
+    let mut ticker = tokio::time::interval(REFRESH_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let audit_result = loop {
         tokio::select! {
             result = &mut audit => break result,
@@ -286,6 +395,12 @@ async fn run_audit(
                 );
                 let _ = progress.close();
                 return result;
+            }
+            _ = ticker.tick(), if progress.enabled() => {
+                if let Err(error) = progress.refresh() {
+                    let _ = progress.close();
+                    return Err(CliError::Progress(error));
+                }
             }
             Some(snapshot) = receiver.recv(), if progress.enabled() => {
                 if let Err(error) = progress.update(snapshot) {
@@ -315,7 +430,9 @@ async fn run_audit(
 
     let output = format_report(&report, format)?;
 
-    writeln!(stdout, "{output}").map_err(CliError::Report)
+    writeln!(stdout, "{output}").map_err(CliError::Report)?;
+    stdout.flush().map_err(CliError::Report)?;
+    Ok(report)
 }
 
 #[cfg(test)]

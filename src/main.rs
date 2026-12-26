@@ -20,7 +20,7 @@ async fn main() -> ExitCode {
     };
 
     match cli::run(cli).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => status,
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "scoutly: error: {error}");
             ExitCode::from(error.exit_code())

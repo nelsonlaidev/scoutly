@@ -106,6 +106,8 @@ pub enum AuditError {
 /// The report is returned only after all phases complete. Dropping this future
 /// cancels its in-flight tasks, and closing the progress receiver aborts the audit.
 /// A bounded progress channel applies backpressure when its receiver is slow.
+/// Concurrent checks report progress in completion order. The final report
+/// preserves discovery order regardless of completion timing.
 pub async fn audit(
     target: &str,
     options: Options,
@@ -167,17 +169,13 @@ pub async fn audit(
             total: link_urls.len(),
         })
         .await?;
-    let checked_links = reporter
-        .with_receiver_open(checker::check_links(
-            link_urls,
-            Arc::clone(&resource_checker),
-            options.concurrency,
-        ))
-        .await?
-        .map_err(AuditError::WorkerTask)?;
-    for link in &checked_links {
-        reporter.link_checked(&link.url).await?;
-    }
+    let checked_links = checker::check_links(
+        link_urls,
+        Arc::clone(&resource_checker),
+        options.concurrency,
+        &mut reporter,
+    )
+    .await?;
 
     let checked_images = if options.images {
         let image_inputs = checker::collect_image_inputs(&crawled_pages);
@@ -186,18 +184,13 @@ pub async fn audit(
                 total: image_inputs.len(),
             })
             .await?;
-        let images = reporter
-            .with_receiver_open(checker::check_images(
-                image_inputs,
-                resource_checker,
-                options.concurrency,
-            ))
-            .await?
-            .map_err(AuditError::WorkerTask)?;
-        for image in &images {
-            reporter.image_checked(&image.url).await?;
-        }
-        images
+        checker::check_images(
+            image_inputs,
+            resource_checker,
+            options.concurrency,
+            &mut reporter,
+        )
+        .await?
     } else {
         reporter
             .start_phase(progress::PhaseStart::Images { total: 0 })
@@ -253,6 +246,146 @@ mod tests {
             .expect_err("relative targets must be rejected");
 
         assert!(matches!(error, AuditError::InvalidTarget(_)));
+    }
+
+    #[tokio::test]
+    async fn seo_rules_resolve_canonicals_and_group_indexable_titles_in_order() {
+        let server = TestServer::start(|request| {
+            let markup = match request.target.as_str() {
+                "/" => {
+                    r#"<base href="/nested/"><link rel="CANONICAL" href="../"><link rel="canonical" href="/">
+                    <a href="/copy">Copy</a><a href="/hidden">Hidden</a><a href="/alias">Alias</a>
+                    <a href="/conflict">Conflict</a><a href="/bad">Bad</a><a href="/ignored">Ignored</a>"#
+                }
+                "/copy" => "<meta name=robots content=index>",
+                "/alias" => "<link rel=canonical href=/>",
+                "/hidden" => r#"<meta name="Robots" content="follow, NoIndex">"#,
+                "/conflict" => "<link rel=canonical href=/conflict><link rel=canonical href=/b>",
+                "/bad" => "<link rel=canonical href='javascript:bad'>",
+                "/ignored" => "<meta name=robots content=none>",
+                _ => return TestResponse::new(404),
+            };
+            let title = match request.target.as_str() {
+                "/copy" => "SHARED   title",
+                "/bad" => "Invalid",
+                _ => "Shared title",
+            };
+            TestResponse::new(200).header("Content-Type", "text/html")
+                .body(format!("<title>{title}</title><meta name=description content=test>{markup}<h1>Test</h1>"))
+        });
+        let target = server.url("/").to_string();
+        let mut options = Options {
+            sitemaps: false,
+            respect_robots: false,
+            ignore_rules: vec![super::RuleIgnore {
+                url_prefix: server.url("/ignored").to_string(),
+                rules: vec![Rule::Noindex],
+            }],
+            ..Options::default()
+        };
+        assert!(
+            audit(&target, options.clone(), None)
+                .await
+                .unwrap()
+                .issues
+                .is_empty()
+        );
+        options.rules = [
+            (Rule::DuplicateTitle, RuleLevel::Warning),
+            (Rule::InvalidCanonical, RuleLevel::Error),
+            (Rule::ConflictingCanonical, RuleLevel::Warning),
+            (Rule::MissingCanonical, RuleLevel::Info),
+            (Rule::Noindex, RuleLevel::Info),
+        ]
+        .into();
+        let report = audit(&target, options, None).await.unwrap();
+        let findings: Vec<_> = report
+            .issues
+            .iter()
+            .map(|issue| (issue.code, issue.target.url.strip_prefix(&target).unwrap()))
+            .collect();
+        assert_eq!(
+            findings,
+            [
+                (IssueCode::MissingCanonical, "copy"),
+                (IssueCode::MissingCanonical, "hidden"),
+                (IssueCode::Noindex, "hidden"),
+                (IssueCode::ConflictingCanonical, "conflict"),
+                (IssueCode::InvalidCanonical, "bad"),
+                (IssueCode::MissingCanonical, "ignored"),
+                (IssueCode::DuplicateTitle, ""),
+                (IssueCode::DuplicateTitle, "copy"),
+            ]
+        );
+        assert_eq!(report.summary.issues.error, 1);
+        assert_eq!(report.summary.issues.warning, 3);
+        assert_eq!(report.summary.issues.info, 4);
+    }
+
+    #[tokio::test]
+    async fn live_progress_precedes_slow_resources_and_allows_cancellation() {
+        for (phase, html) in [
+            (
+                Phase::Links,
+                r#"<a href="/slow">a</a><a href="/fast">b</a>"#,
+            ),
+            (Phase::Images, r#"<img src="/slow"><img src="/fast">"#),
+        ] {
+            for cancel in [false, true] {
+                let (release, gate) = std::sync::mpsc::channel();
+                let gate = std::sync::Mutex::new(gate);
+                let server = TestServer::start(move |request| match request.target.as_str() {
+                    "/" => TestResponse::new(200)
+                        .header("Content-Type", "text/html")
+                        .body(html),
+                    "/slow" => {
+                        let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                        TestResponse::new(200).header("Content-Type", "image/png")
+                    }
+                    _ => TestResponse::new(200).header("Content-Type", "image/png"),
+                });
+                let target = server.url("/").to_string();
+                let options = Options {
+                    max_depth: 0,
+                    concurrency: 2,
+                    respect_robots: false,
+                    sitemaps: false,
+                    ..Options::default()
+                };
+                let (sender, mut receiver) = mpsc::channel(1);
+                let task = tokio::spawn(async move { audit(&target, options, Some(sender)).await });
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let snapshot = receiver.recv().await.unwrap();
+                        if snapshot.phase == phase && snapshot.current_url.ends_with("/fast") {
+                            assert_eq!(snapshot.links.checked + snapshot.images.checked, 1);
+                            break;
+                        }
+                    }
+                    if cancel {
+                        drop(receiver);
+                        assert!(matches!(
+                            task.await.unwrap(),
+                            Err(AuditError::ProgressClosed)
+                        ));
+                        return;
+                    }
+                    release.send(()).unwrap();
+                    while receiver.recv().await.is_some() {}
+                    let report = task.await.unwrap().unwrap();
+                    let urls: Vec<_> = report
+                        .links
+                        .iter()
+                        .map(|link| &link.url)
+                        .chain(report.images.iter().map(|image| &image.url))
+                        .collect();
+                    assert!(urls[0].ends_with("/slow"));
+                    assert!(urls[1].ends_with("/fast"));
+                })
+                .await
+                .unwrap();
+            }
+        }
     }
 
     #[tokio::test]

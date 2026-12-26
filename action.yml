@@ -1,0 +1,37 @@
+name: Scoutly website audit
+description: Audit a site and save a JSON report, including when findings fail CI.
+inputs:
+  version:
+    description: Exact Scoutly version without the v prefix, or local to use scoutly on PATH.
+    required: true
+  target:
+    description: HTTP or HTTPS URL to audit.
+    required: true
+  config:
+    description: Optional Scoutly config file.
+    required: false
+  fail-on:
+    description: Fail on error or warning. Omit to report only.
+    required: false
+  baseline:
+    description: Previous Scoutly JSON report. Requires fail-on.
+    required: false
+outputs:
+  report-path:
+    description: Absolute path of the JSON report on the runner.
+    value: ${{ steps.audit.outputs.report-path }}
+  exit-code:
+    description: Scoutly process exit status.
+    value: ${{ steps.audit.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - id: audit
+      shell: bash
+      env:
+        SCOUTLY_VERSION: ${{ inputs.version }}
+        SCOUTLY_TARGET: ${{ inputs.target }}
+        SCOUTLY_CONFIG: ${{ inputs.config }}
+        SCOUTLY_FAIL_ON: ${{ inputs.fail-on }}
+        SCOUTLY_BASELINE: ${{ inputs.baseline }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/audit.sh"

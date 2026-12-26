@@ -1,7 +1,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::JoinSet;
+
+use crate::{AuditError, progress::ProgressReporter};
 
 /// Runs at most `concurrency` jobs at once and restores input order after
 /// completion. Dropping this future drops the JoinSet and aborts in-flight work.
@@ -14,7 +16,9 @@ pub(crate) async fn run_ordered<T, R, F, Fut>(
     inputs: Vec<T>,
     concurrency: usize,
     work: F,
-) -> Result<Vec<R>, JoinError>
+    reporter: &mut ProgressReporter,
+    on_complete: impl AsyncFn(&mut ProgressReporter, &R) -> Result<(), AuditError>,
+) -> Result<Vec<R>, AuditError>
 where
     T: Send + 'static,
     R: Send + 'static,
@@ -33,8 +37,9 @@ where
         spawn_next(&mut tasks, &mut inputs, &work);
     }
 
-    while let Some(completed) = tasks.join_next().await {
-        let (index, output) = completed?;
+    while let Some(completed) = reporter.with_receiver_open(tasks.join_next()).await? {
+        let (index, output) = completed.map_err(AuditError::WorkerTask)?;
+        on_complete(reporter, &output).await?;
         results[index] = Some(output);
         spawn_next(&mut tasks, &mut inputs, &work);
     }
@@ -74,22 +79,28 @@ mod tests {
     async fn bounds_concurrency_and_restores_input_order() {
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
-        let results = run_ordered(vec![30_u64, 5, 20, 1], 2, {
-            let active = Arc::clone(&active);
-            let peak = Arc::clone(&peak);
-
-            move |delay| {
+        let results = run_ordered(
+            vec![30_u64, 5, 20, 1],
+            2,
+            {
                 let active = Arc::clone(&active);
                 let peak = Arc::clone(&peak);
-                async move {
-                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    peak.fetch_max(now, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    delay
+
+                move |delay| {
+                    let active = Arc::clone(&active);
+                    let peak = Arc::clone(&peak);
+                    async move {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        delay
+                    }
                 }
-            }
-        })
+            },
+            &mut super::ProgressReporter::new(None),
+            async |_, _| Ok(()),
+        )
         .await
         .unwrap();
 
