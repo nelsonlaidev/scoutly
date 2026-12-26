@@ -49,9 +49,8 @@ for Linux, macOS, or Windows.
 
 Run `scoutly --version` to check your installation.
 
-> [Scoutly v0.6.0](https://github.com/nelsonlaidev/scoutly/releases/tag/v0.6.0)
-> supports text and JSON reports. HTML export, `--fail-on`, `--baseline`, and
-> the [additional SEO rules](#additional-seo-rules) require a [build from main](#development).
+> HTML export, `--fail-on`, `--baseline`, and the [additional SEO rules](#additional-seo-rules)
+> require Scoutly v0.7.0 or later.
 
 <details>
 <summary>Prerelease builds</summary>
@@ -219,18 +218,18 @@ Setting `ignore_redirects = true` suppresses both redirect rules even if
 explicitly enabled.
 
 <details>
-<summary>All 25 rules and their default levels in v0.6.0</summary>
+<summary>All 30 rules and their default levels in v0.7.0</summary>
 
 - **Error** `missing_title`, `missing_meta_description`, `page_crawl_failed`, `page_http_error`, `broken_link`, `invalid_image_url`, `broken_image`, `invalid_image_content_type`
 - **Warning** `missing_image_alt`, `missing_h1`, `multiple_h1`, `link_check_blocked`, `image_check_blocked`
 - **Info** `redirect`, `image_redirect`
-- **Off** `title_too_short`, `title_too_long`, `meta_description_too_short`, `meta_description_too_long`, `thin_content`, `missing_og_title`, `missing_og_description`, `missing_og_image`, `missing_og_url`, `missing_og_type`
+- **Off** `title_too_short`, `title_too_long`, `meta_description_too_short`, `meta_description_too_long`, `thin_content`, `missing_og_title`, `missing_og_description`, `missing_og_image`, `missing_og_url`, `missing_og_type`, `missing_canonical`, `invalid_canonical`, `conflicting_canonical`, `noindex`, `duplicate_title`
 
 </details>
 
 ### Additional SEO rules
 
-A [build from main](#development) includes five more rules, all off by default.
+Scoutly v0.7.0 adds five SEO rules, all off by default.
 To try them, save this as `scoutly.toml` or merge the entries into your existing
 `[rules]` table.
 
@@ -326,22 +325,22 @@ file. The TUI displays these settings as read-only.
 
 ## CI checks
 
-Use a [build from main](#development) to fail a job when a new error appears.
+Use `--fail-on error` with `--baseline` to fail a job only for new errors.
 First save a JSON report from a known good deployment. Then compare a later
 deployment at the same URL against that file.
 
 ```sh
 # Before deployment
-./target/release/scoutly example.com --format json > previous.json
+scoutly example.com --format json > previous.json
 
 # After deployment
-./target/release/scoutly example.com --format json \
+scoutly example.com --format json \
   --fail-on error --baseline previous.json > current.json
 ```
 
 Both JSON reports contain all findings. Keep the files separate so shell
 redirection cannot erase the baseline. To share the results offline, run an
-audit with `./target/release/scoutly example.com --format html > audit.html`.
+audit with `scoutly example.com --format html > audit.html`.
 The HTML report includes the referring pages for link and image issues.
 
 | Exit status | Meaning |
@@ -403,13 +402,13 @@ jobs:
 </details>
 
 In another project, pin the action to a commit that contains `action.yml`.
-This step runs a report-only audit using v0.6.0.
+This step runs a report-only audit using v0.7.0.
 
 ```yaml
 - uses: nelsonlaidev/scoutly@6a997b02739dd903a5e409264965d9e96b05b44f
   id: audit
   with:
-    version: "0.6.0"
+    version: "0.7.0"
     target: https://example.com
 ```
 
@@ -448,7 +447,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Pass a Tokio `mpsc::Sender<Progress>` as the third argument to receive progress
 snapshots. Closing the receiver cancels the audit with
 `AuditError::ProgressClosed`. Dropping the audit future cancels in-flight
-work without returning a partial report. On `main`, concurrent checks emit
+work without returning a partial report. Concurrent checks emit
 progress in completion order while the report preserves discovery order.
 
 The JSON representation of `Report` uses stable snake_case field names.
