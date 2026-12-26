@@ -7,6 +7,7 @@
 - Unit tests live beside the Rust code in `#[cfg(test)]` modules. Library integration tests live in `tests/integration/`, executable end-to-end tests in `tests/e2e/`, shared test support in `tests/common/`, and deterministic fixtures in `tests/fixtures/`. Shared unit-test HTTP support remains in `src/test_server.rs` when crate-private access is required.
 - `Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml` define the package and toolchain requirements. Development recipes live in `justfile`, and CI/release automation in `.github/workflows/`.
 - cargo-dist generates the npm installer and package during release; there is no source-controlled `npm/` directory.
+- `../scoutly-dev/` is an optional checkout of the private `scoutly-dev` repository for internal development plans and notes. Keep its contents out of this repository. If the directory is missing, silently skip it without creating or cloning it.
 
 ## Build, Test, and Development Commands
 
