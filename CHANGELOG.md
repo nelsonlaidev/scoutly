@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.7.0
+
+[Compare v0.6.0...v0.7.0](https://github.com/nelsonlaidev/scoutly/compare/v0.6.0...v0.7.0) - 2026-12-26
+
+### Added
+
+- Use `--fail-on error` or `--fail-on warning` in CI. Scoutly writes the report before exiting with status 3 when findings meet the threshold. Add `--baseline previous.json` to flag new findings against a previous report for the same starting URL.
+- Export a standalone HTML report with `--format html` to share findings offline.
+- Enable five optional rules for missing, invalid, or conflicting canonical links, noindex directives, and duplicate titles. All five are off by default.
+- Run an audit in GitHub Actions with the Scoutly composite action.
+
+### Changed
+
+- Concurrent checks report progress as they finish. The final report keeps discovery order.
+
+### Breaking changes for Rust callers
+
+- Update exhaustive matches on `Rule` and `IssueCode` to handle `MissingCanonical`, `InvalidCanonical`, `ConflictingCanonical`, `Noindex`, and `DuplicateTitle`. `Rule::ALL` now contains 30 entries.
+
+### Fixed
+
+- _(release)_ Validate Homebrew casks by fully qualified name - ([02c7919](https://github.com/nelsonlaidev/scoutly/commit/02c7919d4be6f40c0b5120d8e76f4fee036759c9))
+
 ## v0.6.0
 
 [Compare v0.5.0...v0.6.0](https://github.com/nelsonlaidev/scoutly/compare/v0.5.0...v0.6.0) - 2026-12-14
